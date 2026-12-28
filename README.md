@@ -101,8 +101,8 @@ identity.
 ## Repository automation
 
 - [`ci.yml`](.github/workflows/ci.yml) — on every PR and push to `main`: the protocol
-  artifacts, the Python reference model and chaos harness, the Android build/lint/tests, and
-  the macOS verification gate.
+  artifacts, the Python reference model and chaos harness, and the Android build/lint/tests;
+  when started by hand also the macOS verification gate.
 - [`release.yml`](.github/workflows/release.yml) — on a `v*` tag: re-proves the tagged
   commit, checks the tag against both committed versions, builds and signs both artifacts,
   and publishes them with SHA-256 sums.

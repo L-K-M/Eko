@@ -109,15 +109,23 @@ refuses a tag that disagrees with either file.
   `macos/project.yml` pins GRDB and Yams a second time for XcodeGen and
   Dependabot cannot see it — move those `exactVersion:` values with any
   `Package.swift` bump.
-- `.github/workflows/ci.yml` proves all four trees on every PR and push to
-  `main`, and `release.yml` calls it via `workflow_call` to re-prove a tagged
-  commit before publishing. [CICD.md](CICD.md) documents both, the local
-  equivalent of each job, the secrets they expect, and what a release does when
-  those secrets are absent.
+- `.github/workflows/ci.yml` proves the trees on every PR and push to `main`
+  (`macos/` only when started by hand), and `release.yml` calls it via
+  `workflow_call` to re-prove all four at a tagged commit before publishing.
+  [CICD.md](CICD.md) documents both, the local equivalent of each job, the
+  secrets they expect, and what a release does when those secrets are absent.
 - Also in the Actions permission model: every workflow keeps `contents: read`
   except the release jobs that create the Release, cancels superseded PR runs
   but never an in-progress `main` run, and sets `timeout-minutes` on every job.
 - The shared rules below govern the pull-request review cycle.
+
+## Mac checks on GitHub
+
+GitHub has few Mac machines, so its Mac jobs run only for releases and when
+started by hand: `gh workflow run ci.yml --ref <branch>`. On pull requests
+they are skipped. After changing code that only a Mac can build, run the build
+and the tests on a Mac before merging, or start the job by hand and wait for
+it.
 
 <!-- shared-rules:start -->
 

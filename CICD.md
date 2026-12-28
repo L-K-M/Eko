@@ -2,9 +2,13 @@
 
 Eko is a two-platform monorepo: an Android app under `android/`, a macOS menu-bar app under
 `macos/`, the schemas/vectors/corpus both consume under `protocol/`, and a dependency-free
-Python reference model under `tools/`. CI proves all four on every change; the release
-workflow re-proves a tagged commit, builds and signs both apps, and publishes them with
-SHA-256 sums to a GitHub Release.
+Python reference model under `tools/`. CI proves the macOS app when started by
+hand and everything else on every change; the release workflow re-proves a tagged commit,
+builds and signs both apps, and publishes them with SHA-256 sums to a GitHub Release.
+
+**Mac jobs.** GitHub has few Mac machines, so the Mac jobs run only for releases and
+when started by hand (`gh workflow run ci.yml --ref <branch>`). On pull requests and
+pushes to `main` they are skipped.
 
 The conventions here are the ones the sibling repos share — the canonical description lives
 in the `lkm-project-conventions` skill in
@@ -15,7 +19,7 @@ and Shortking the closest macOS one.
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| [`ci.yml`](.github/workflows/ci.yml) | PRs, pushes to `main`, manual dispatch, and `workflow_call` | Protocol artifacts, reference model, relay server and image, Android, macOS. |
+| [`ci.yml`](.github/workflows/ci.yml) | PRs and pushes to `main` (without the Mac job), manual dispatch, and `workflow_call` | Protocol artifacts, reference model, relay server and image, Android, macOS. |
 | [`release.yml`](.github/workflows/release.yml) | Pushing a `v*` tag (e.g. `v1.2.0`) | Re-prove, version-gate, build, sign, publish. |
 | [`zai-code-review.yml`](.github/workflows/zai-code-review.yml) | Non-draft PRs from this repository | GLM 5.2 review when `ZAI_API_KEY` is configured. |
 

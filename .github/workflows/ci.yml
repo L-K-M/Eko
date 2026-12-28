@@ -1,6 +1,7 @@
 # CI: prove every push to main and every PR across all four trees — the shared
 # protocol artifacts, the Python reference model, the Android app, and the macOS
-# app. release.yml calls this same workflow to re-prove a tagged commit.
+# app. release.yml calls this same workflow to re-prove a tagged commit. The macOS
+# app is built only for releases and by hand, because GitHub has few Mac machines.
 #
 # The protocol job runs first in spirit if not in order: a malformed schema or
 # scenario surfaces as two unrelated-looking platform failures, because the
@@ -220,6 +221,9 @@ jobs:
 
   macos:
     name: macOS
+    # GitHub has few Mac machines. Only releases and runs started by hand use
+    # them: gh workflow run ci.yml --ref <branch>
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: macos-15
     timeout-minutes: 45
     steps:

@@ -17,10 +17,22 @@ public struct NotificationStrings: Sendable {
     }
 }
 
+/// A banner that Notification Center shows, and the phone it came from.
+public struct DeliveredBanner: Equatable, Sendable {
+    public let identifier: String
+    public let deviceID: String?
+
+    public init(identifier: String, deviceID: String?) {
+        self.identifier = identifier
+        self.deviceID = deviceID
+    }
+}
+
 public protocol UserNotificationScheduling: Sendable {
     func requestProvisionalAuthorization() async throws -> Bool
     func install(categories: Set<UNNotificationCategory>)
     func add(_ request: UNNotificationRequest) async throws
+    func delivered() async -> [DeliveredBanner]
     func removeDelivered(identifiers: [String])
 }
 
@@ -60,6 +72,15 @@ public final class SystemUserNotificationScheduler: UserNotificationScheduling, 
 
     public func add(_ request: UNNotificationRequest) async throws {
         try await center.add(request)
+    }
+
+    public func delivered() async -> [DeliveredBanner] {
+        await center.deliveredNotifications().map { notification in
+            DeliveredBanner(
+                identifier: notification.request.identifier,
+                deviceID: notification.request.content.userInfo["device_id"] as? String
+            )
+        }
     }
 
     public func removeDelivered(identifiers: [String]) {
@@ -156,15 +177,7 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
             "generation": outcome.generation,
             "notification_key": key,
         ]
-        do {
-            try await scheduler.add(UNNotificationRequest(
-                identifier: Self.identifier(deviceID: outcome.deviceID, key: key),
-                content: content,
-                trigger: nil
-            ))
-        } catch {
-            return
-        }
+        await show(content, identifier: Self.identifier(deviceID: outcome.deviceID, key: key), deviceID: outcome.deviceID)
     }
 
     public func postBacklogSummary(_ summary: BacklogSummary) async {
@@ -174,12 +187,21 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
         content.title = strings.backlogTitle(summary.deviceName)
         content.body = strings.backlogBody(summary.notificationCount, summary.otpCount)
         content.sound = nil
+        await show(
+            content,
+            identifier: Self.backlogPrefix(deviceID: summary.deviceID) + UUID().uuidString,
+            deviceID: summary.deviceID
+        )
+    }
+
+    /// Shows a banner, and takes it back if its phone was removed in the meantime. The
+    /// removal only finds banners that are already there when it looks.
+    private func show(_ content: UNNotificationContent, identifier: String, deviceID: String) async {
         do {
-            try await scheduler.add(UNNotificationRequest(
-                identifier: "eko.backlog.\(summary.deviceID).\(UUID().uuidString)",
-                content: content,
-                trigger: nil
-            ))
+            try await scheduler.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+            if try store.device(id: deviceID)?.pairingState != .confirmed {
+                scheduler.removeDelivered(identifiers: [identifier])
+            }
         } catch {
             return
         }
@@ -187,6 +209,19 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
 
     public func removeDelivered(deviceID: String, key: String) {
         scheduler.removeDelivered(identifiers: [Self.identifier(deviceID: deviceID, key: key)])
+    }
+
+    /// Takes back every banner of one phone, its reconnect summaries included.
+    ///
+    /// Asks Notification Center rather than the store, which has already deleted the
+    /// phone's notifications when this runs.
+    public func removeDelivered(deviceID: String) async {
+        let summaries = Self.backlogPrefix(deviceID: deviceID)
+        let identifiers = await scheduler.delivered()
+            .filter { $0.deviceID == deviceID || $0.identifier.hasPrefix(summaries) }
+            .map(\.identifier)
+        guard !identifiers.isEmpty else { return }
+        scheduler.removeDelivered(identifiers: identifiers)
     }
 
     public func userNotificationCenter(
@@ -232,6 +267,10 @@ public final class NotificationCoordinator: NSObject, UNUserNotificationCenterDe
             }
             completionHandler()
         }
+    }
+
+    private static func backlogPrefix(deviceID: String) -> String {
+        "eko.backlog.\(deviceID)."
     }
 
     private static func identifier(deviceID: String, key: String) -> String {

@@ -51,4 +51,8 @@ final class AppSessionSink: SessionEventSink, @unchecked Sendable {
     func notificationRemoved(deviceID: String, key: String) async {
         notifications.removeDelivered(deviceID: deviceID, key: key)
     }
+
+    func deviceRemoved(deviceID: String) {
+        Task { [notifications] in await notifications.removeDelivered(deviceID: deviceID) }
+    }
 }

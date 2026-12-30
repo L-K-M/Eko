@@ -126,15 +126,36 @@ class IdentityStoreTest {
         }
     }
 
-    private suspend fun promotePeer(peerId: String) {
+    @Test
+    fun `pairing a known Mac again takes over its new address and name`() = runTest {
+        val peerId = "c".repeat(64)
+        promotePeer(peerId)
+        store.updateHighestProtocol(peerId, 2)
+        val before = store.read().confirmedPeers.single { it.deviceId == peerId }
+
+        promotePeer(peerId, name = "Studio", endpoint = PeerEndpoint("192.0.2.9", 49_000))
+
+        assertEquals(
+            before.copy(name = "Studio", endpoint = PeerEndpoint("192.0.2.9", 49_000)),
+            store.read().confirmedPeers.single { it.deviceId == peerId },
+        )
+        store.revokeToTombstone(peerId)
+        store.clearTombstone(peerId)
+    }
+
+    private suspend fun promotePeer(
+        peerId: String,
+        name: String = "Mac",
+        endpoint: PeerEndpoint = PeerEndpoint("192.0.2.1", 48_808),
+    ) {
         val attempt = UUID.randomUUID().toString()
         store.savePending(
             PendingPairing(
                 attemptId = attempt,
                 peerDeviceId = peerId,
-                peerName = "Mac",
+                peerName = name,
                 peerCertificateDerBase64 = "Y2VydA==",
-                endpoint = PeerEndpoint("192.0.2.1", 48_808),
+                endpoint = endpoint,
                 transcriptHash = "a".repeat(64),
                 outboxGeneration = UUID.randomUUID().toString(),
                 expiresAtWall = System.currentTimeMillis() + 60_000,
@@ -148,9 +169,9 @@ class IdentityStoreTest {
             attempt,
             ConfirmedPeer(
                 deviceId = peerId,
-                name = "Mac",
+                name = name,
                 certificateDerBase64 = "Y2VydA==",
-                endpoint = PeerEndpoint("192.0.2.1", 48_808),
+                endpoint = endpoint,
                 pairAttemptId = attempt,
                 transcriptHash = "a".repeat(64),
                 initialCursor = 0,

@@ -100,8 +100,10 @@ class IdentityStore private constructor(context: Context) : EventStoreResetJourn
                 "Pairing cannot be promoted before both confirmations"
             }
         }
+        // The new pairing was made at this address, so the old one may no longer be right.
+        val confirmed = existing?.copy(name = peer.name, endpoint = peer.endpoint) ?: peer
         current.copy(
-            confirmedPeers = current.confirmedPeers.filterNot { it.deviceId == peer.deviceId } + (existing ?: peer),
+            confirmedPeers = current.confirmedPeers.filterNot { it.deviceId == peer.deviceId } + confirmed,
             pendingPairings = current.pendingPairings.filterNot { it.attemptId == attemptId },
             tombstones = current.tombstones.filterNot { it.deviceId == peer.deviceId },
             appliedUnpairReceipts = current.appliedUnpairReceipts.filterNot { it.deviceId == peer.deviceId },

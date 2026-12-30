@@ -15,6 +15,14 @@ public struct SessionStart: Equatable, Sendable {
     public let generationChanged: Bool
 }
 
+/// What an active snapshot has changed.
+public struct SnapshotReconciliation: Equatable, Sendable {
+    /// Active notifications whose content is still missing here.
+    public let fetchKeys: [String]
+    /// Notifications that were active here and are gone from the phone.
+    public let removedKeys: [String]
+}
+
 public enum SessionAdmission: Equatable, Sendable {
     case started(SessionStart)
     case retiredGeneration
@@ -905,7 +913,7 @@ public final class EkoStore: @unchecked Sendable {
         generation: String,
         entries: [ActiveEntry],
         stateSequence: Int64
-    ) throws -> [String] {
+    ) throws -> SnapshotReconciliation {
         guard Set(entries.map(\.key)).count == entries.count else {
             throw EkoCoreError.protocolViolation("active snapshot contains duplicate keys")
         }
@@ -923,6 +931,7 @@ public final class EkoStore: @unchecked Sendable {
                 arguments: [deviceID, generation]
             )
             var existing: [String: (hash: String?, sequence: Int64, complete: Bool, active: Bool)] = [:]
+            var removedKeys: [String] = []
             for row in rows {
                 let key: String = row["notification_key"]
                 let hash: String? = row["content_hash"]
@@ -939,6 +948,7 @@ public final class EkoStore: @unchecked Sendable {
                             """,
                         arguments: [stateSequence, now, deviceID, generation, key, stateSequence]
                     )
+                    removedKeys.append(key)
                 }
             }
 
@@ -996,7 +1006,7 @@ public final class EkoStore: @unchecked Sendable {
                     fetchKeys.append(entry.key)
                 }
             }
-            return fetchKeys
+            return SnapshotReconciliation(fetchKeys: fetchKeys, removedKeys: removedKeys)
         }
     }
 

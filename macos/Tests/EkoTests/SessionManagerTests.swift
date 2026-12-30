@@ -713,6 +713,55 @@ final class SessionManagerTests: XCTestCase {
         await liveTask.value
     }
 
+    func testSnapshotTakesBackTheBannerOfANotificationThatIsGone() async throws {
+        let phone = try vectorPhoneCertificate()
+        let store = try EkoStore(path: temporaryDatabasePath())
+        let sink = RecordingSink()
+        let manager = makeManager(store: store, identity: StubIdentity(certificateDER: macCertificate), sink: sink)
+        _ = try store.confirmPairing(
+            hello: testHello(certificateDER: phone.der, epoch: 1),
+            certificateDER: phone.der,
+            initialCursor: 0,
+            negotiatedProtocol: 1,
+            endpoint: nil
+        )
+        for (sequence, key) in [(1, "dismissed"), (2, "kept"), (3, "removed")] as [(Int64, String)] {
+            _ = try store.ingestEvent(
+                deviceID: phone.deviceID,
+                generation: testGenerationA,
+                event: testEvent(sequence: sequence, key: key)
+            )
+        }
+        _ = try store.ingestEvent(
+            deviceID: phone.deviceID,
+            generation: testGenerationA,
+            event: testEvent(sequence: 4, key: "removed", event: .removed)
+        )
+
+        // While the Mac was away, "dismissed" was dismissed on the phone. The phone no
+        // longer has that event, only a gap and the notifications that are still there.
+        let live = ScriptedTransport()
+        let liveTask = Task {
+            await manager.run(admission: .paired(deviceID: phone.deviceID), peerCertificateDER: phone.der, transport: live)
+        }
+        live.enqueue(.hello(testHello(certificateDER: phone.der, epoch: 2)))
+        live.enqueue(.backlogStart(BacklogStartMessage(syncID: testSyncID, fromSequence: 6, replayToSequence: 5, eventCount: 0)))
+        live.enqueue(.backlogGap(BacklogGapMessage(syncID: testSyncID, fromSequence: 5, toSequence: 5, reason: "retention_age")))
+        live.enqueue(.activeChunk(ActiveChunkMessage(
+            syncID: testSyncID,
+            index: 0,
+            final: true,
+            active: [ActiveEntry(key: "kept", contentHash: String(repeating: "a", count: 64), stateSequence: 2)]
+        )))
+        live.enqueue(.backlogEnd(BacklogEndMessage(syncID: testSyncID, stateSequence: 5)))
+        let becameOnline = await waitUntil { sink.hasState(.online, for: phone.deviceID) }
+        XCTAssertTrue(becameOnline, "\(live.sentErrorCodes())")
+
+        XCTAssertEqual(sink.removedKeys, ["dismissed"])
+        await live.close()
+        await liveTask.value
+    }
+
     // MARK: - Helpers
 
     private func makeManager(
@@ -869,6 +918,7 @@ private final class ScriptedTransport: SessionTransport, @unchecked Sendable {
 private final class RecordingSink: SessionEventSink, @unchecked Sendable {
     private let lock = NSLock()
     private var states: [(deviceID: String, state: DeviceConnectionState)] = []
+    private var removed: [String] = []
 
     func connectionStateChanged(deviceID: String, state: DeviceConnectionState) async {
         lock.lock()
@@ -879,7 +929,18 @@ private final class RecordingSink: SessionEventSink, @unchecked Sendable {
     func sessionNegotiated(_ diagnostics: SessionDiagnostics) async {}
     func eventCommitted(_ outcome: IngestOutcome) async {}
     func backlogCompleted(_ summary: BacklogSummary) async {}
-    func notificationRemoved(deviceID: String, key: String) async {}
+
+    func notificationRemoved(deviceID: String, key: String) async {
+        lock.lock()
+        removed.append(key)
+        lock.unlock()
+    }
+
+    var removedKeys: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return removed
+    }
 
     func hasState(_ state: DeviceConnectionState, for deviceID: String) -> Bool {
         lock.lock()

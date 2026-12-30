@@ -351,12 +351,17 @@ public actor SessionManager {
                 break
 
             case .backlogCompleted(let completion):
-                let fetchKeys = try store.reconcileActiveSnapshot(
+                let reconciliation = try store.reconcileActiveSnapshot(
                     deviceID: hello.deviceID,
                     generation: generation,
                     entries: completion.activeEntries,
                     stateSequence: completion.stateSequence
                 )
+                let fetchKeys = reconciliation.fetchKeys
+                // Before anything that can fail: the next snapshot won't report these keys again.
+                for key in reconciliation.removedKeys {
+                    await sink.notificationRemoved(deviceID: hello.deviceID, key: key)
+                }
                 try await acknowledgements.flush()
                 if !fetchKeys.isEmpty {
                     fetchBatches = stride(from: 0, to: fetchKeys.count, by: ProtocolLimits.maximumFetchKeys).map { start in

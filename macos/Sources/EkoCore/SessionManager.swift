@@ -29,6 +29,9 @@ public protocol SessionEventSink: Sendable {
     func eventCommitted(_ outcome: IngestOutcome) async
     func backlogCompleted(_ summary: BacklogSummary) async
     func notificationRemoved(deviceID: String, key: String) async
+    /// The phone was unpaired or forgotten, and what the store had of it is deleted.
+    /// Not async, so that nothing comes between the deletion and the answer to the phone.
+    func deviceRemoved(deviceID: String)
 }
 
 public struct NullSessionEventSink: SessionEventSink {
@@ -38,6 +41,7 @@ public struct NullSessionEventSink: SessionEventSink {
     public func eventCommitted(_ outcome: IngestOutcome) async {}
     public func backlogCompleted(_ summary: BacklogSummary) async {}
     public func notificationRemoved(deviceID: String, key: String) async {}
+    public func deviceRemoved(deviceID: String) {}
 }
 
 public actor SessionManager {
@@ -223,6 +227,7 @@ public actor SessionManager {
         } else {
             try store.beginUnpair(deviceID: deviceID, message: message, deleteHistory: true)
             pendingUnpairs[deviceID] = unpairID
+            sink.deviceRemoved(deviceID: deviceID)
         }
     }
 
@@ -235,6 +240,21 @@ public actor SessionManager {
             await sink.connectionStateChanged(deviceID: deviceID, state: .disconnected)
         }
         try store.forgetWithoutNotifying(deviceID: deviceID)
+        sink.deviceRemoved(deviceID: deviceID)
+    }
+
+    // The two ways a phone's data leaves the store during a connection. Each reports it
+    // right away, before an answer to the phone can fail.
+
+    private func applyUnpair(deviceID: String, message: UnpairMessage) throws -> UnpairStatus {
+        let status = try store.applyUnpair(deviceID: deviceID, message: message)
+        sink.deviceRemoved(deviceID: deviceID)
+        return status
+    }
+
+    private func completeUnpair(deviceID: String) throws {
+        try store.completeUnpair(deviceID: deviceID)
+        sink.deviceRemoved(deviceID: deviceID)
     }
 
     /// A newly admitted epoch (restricted unpair admission) immediately ends the authority
@@ -408,7 +428,7 @@ public actor SessionManager {
                       message.peerID == localIdentity.fingerprint else {
                     throw EkoCoreError.unauthorized
                 }
-                let status = try store.applyUnpair(deviceID: hello.deviceID, message: message)
+                let status = try applyUnpair(deviceID: hello.deviceID, message: message)
                 try await transport.send(.unpairAck(UnpairAckMessage(
                     unpairID: message.unpairID,
                     initiatorID: message.initiatorID,
@@ -428,7 +448,7 @@ public actor SessionManager {
                     throw EkoCoreError.invalidState("unsolicited unpair acknowledgement")
                 }
                 pendingUnpairs.removeValue(forKey: hello.deviceID)
-                try store.completeUnpair(deviceID: hello.deviceID)
+                try completeUnpair(deviceID: hello.deviceID)
                 await transport.close()
                 state.close()
                 await acknowledgements.cancel()
@@ -851,7 +871,7 @@ public actor SessionManager {
                    acknowledgement.initiatorID == pending.initiatorID,
                    acknowledgement.peerID == hello.deviceID {
                     pendingUnpairs.removeValue(forKey: hello.deviceID)
-                    try store.completeUnpair(deviceID: hello.deviceID)
+                    try completeUnpair(deviceID: hello.deviceID)
                     await transport.close()
                     return
                 }
@@ -859,7 +879,7 @@ public actor SessionManager {
                    hello.unpairID == peerRequest.unpairID,
                    peerRequest.initiatorID == hello.deviceID,
                    peerRequest.peerID == localIdentity.fingerprint {
-                    let status = try store.applyUnpair(deviceID: hello.deviceID, message: peerRequest)
+                    let status = try applyUnpair(deviceID: hello.deviceID, message: peerRequest)
                     try await transport.send(.unpairAck(UnpairAckMessage(
                         unpairID: peerRequest.unpairID,
                         initiatorID: peerRequest.initiatorID,
@@ -886,7 +906,7 @@ public actor SessionManager {
               unpair.peerID == localIdentity.fingerprint else {
             throw EkoCoreError.invalidState("revoked peer sent traffic other than unpair")
         }
-        let status = try store.applyUnpair(deviceID: hello.deviceID, message: unpair)
+        let status = try applyUnpair(deviceID: hello.deviceID, message: unpair)
         try await transport.send(.unpairAck(UnpairAckMessage(
             unpairID: unpair.unpairID,
             initiatorID: unpair.initiatorID,

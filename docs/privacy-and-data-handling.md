@@ -92,7 +92,8 @@ each export. See [Diagnostics](diagnostics.md) before sharing a file.
 ## Deletion and unpairing
 
 Deleting history on the Mac removes its retained event, materialized notification, gap, and OTP rows
-subject to normal filesystem behavior. Unpairing deletes pairing data and blocks normal traffic.
+subject to normal filesystem behavior. Unpairing deletes pairing data and blocks normal traffic. On
+the Mac, it also takes that phone's banners back from Notification Center.
 
 When both endpoints can connect, they exchange an authenticated, idempotent unpair acknowledgement
 before deleting the final pin. When one endpoint is offline, Eko retains only a minimal revoked

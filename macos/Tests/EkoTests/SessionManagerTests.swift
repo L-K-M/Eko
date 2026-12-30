@@ -157,6 +157,7 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertNil(try store.pendingUnpair(deviceID: vector.phoneID))
         XCTAssertEqual(try store.peerAuthorization(for: vector.phoneCertificate), .revoked(deviceID: vector.phoneID))
         XCTAssertEqual(try store.applyUnpair(deviceID: vector.phoneID, message: request), .alreadyApplied)
+        XCTAssertEqual(sink.removedDevices, [vector.phoneID])
     }
 
     func testRestrictedAdmissionRejectsMismatchedDeviceIDs() async throws {
@@ -274,6 +275,7 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertNil(try store.device(id: vector.phoneID))
         XCTAssertNil(try store.pendingUnpair(deviceID: vector.phoneID))
         XCTAssertEqual(try store.peerAuthorization(for: vector.phoneCertificate), .unknown)
+        XCTAssertEqual(sink.removedDevices, [vector.phoneID])
     }
 
     func testVectorLostAckReusesSameUnpairIDAndAppliedReceipt() async throws {
@@ -617,6 +619,75 @@ final class SessionManagerTests: XCTestCase {
         await resumedTask.value
     }
 
+    // MARK: - Banners of a phone that is gone
+
+    func testUnpairingAnOfflinePhoneTakesBackItsBanners() async throws {
+        let phone = try vectorPhoneCertificate()
+        let store = try EkoStore(path: temporaryDatabasePath())
+        let sink = RecordingSink()
+        let manager = makeManager(store: store, identity: StubIdentity(certificateDER: macCertificate), sink: sink)
+        try confirmPairing(phone, in: store)
+
+        try await manager.requestUnpair(deviceID: phone.deviceID)
+
+        XCTAssertEqual(sink.removedDevices, [phone.deviceID])
+    }
+
+    func testUnpairingAConnectedPhoneTakesBackItsBannersOnceItAgrees() async throws {
+        let phone = try vectorPhoneCertificate()
+        let store = try EkoStore(path: temporaryDatabasePath())
+        let mac = StubIdentity(certificateDER: macCertificate)
+        let sink = RecordingSink()
+        let manager = makeManager(store: store, identity: mac, sink: sink)
+        try confirmPairing(phone, in: store)
+        let live = ScriptedTransport()
+        let liveTask = Task {
+            await manager.run(admission: .paired(deviceID: phone.deviceID), peerCertificateDER: phone.der, transport: live)
+        }
+        live.enqueue(.hello(testHello(certificateDER: phone.der, epoch: 2)))
+        enqueueEmptyBacklog(on: live)
+        let online = await waitUntil { sink.hasState(.online, for: phone.deviceID) }
+        XCTAssertTrue(online)
+
+        try await manager.requestUnpair(deviceID: phone.deviceID)
+        // Its history stays until the phone has answered, so its banners do too.
+        XCTAssertEqual(sink.removedDevices, [])
+        let request = try XCTUnwrap(try store.pendingUnpair(deviceID: phone.deviceID))
+        live.enqueue(.unpairAck(UnpairAckMessage(
+            unpairID: request.unpairID,
+            initiatorID: mac.fingerprint,
+            peerID: phone.deviceID,
+            status: .applied
+        )))
+        await liveTask.value
+
+        XCTAssertNil(try store.device(id: phone.deviceID))
+        XCTAssertEqual(sink.removedDevices, [phone.deviceID])
+    }
+
+    func testAConnectedPhoneThatUnpairsTakesItsBannersAlong() async throws {
+        let phone = try vectorPhoneCertificate()
+        let store = try EkoStore(path: temporaryDatabasePath())
+        let mac = StubIdentity(certificateDER: macCertificate)
+        let sink = RecordingSink()
+        let manager = makeManager(store: store, identity: mac, sink: sink)
+        try confirmPairing(phone, in: store)
+        let live = ScriptedTransport()
+        live.enqueue(.hello(testHello(certificateDER: phone.der, epoch: 2)))
+        enqueueEmptyBacklog(on: live)
+        live.enqueue(.unpair(UnpairMessage(
+            unpairID: ProtocolCodec.makeUUIDv4(),
+            initiatorID: phone.deviceID,
+            peerID: mac.fingerprint,
+            reason: .userRequest
+        )))
+
+        await manager.run(admission: .paired(deviceID: phone.deviceID), peerCertificateDER: phone.der, transport: live)
+
+        XCTAssertTrue(live.sentMessages().contains { $0.type == "unpair_ack" }, "\(live.sentErrorCodes())")
+        XCTAssertEqual(sink.removedDevices, [phone.deviceID])
+    }
+
     // MARK: - Forget without notifying
 
     func testForgetPeerClosesLiveSessionAndErasesState() async throws {
@@ -643,6 +714,7 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertTrue(condition22)
 
         try await manager.forgetPeer(deviceID: phone.deviceID)
+        XCTAssertEqual(sink.removedDevices, [phone.deviceID])
         XCTAssertTrue(live.isClosed)
         await liveTask.value
         XCTAssertNil(try store.device(id: phone.deviceID))
@@ -729,6 +801,16 @@ final class SessionManagerTests: XCTestCase {
             pairingMode: pairingMode,
             sink: sink,
             pairingApproval: approval
+        )
+    }
+
+    private func confirmPairing(_ phone: (der: Data, deviceID: String), in store: EkoStore) throws {
+        _ = try store.confirmPairing(
+            hello: testHello(certificateDER: phone.der, epoch: 1),
+            certificateDER: phone.der,
+            initialCursor: 0,
+            negotiatedProtocol: 1,
+            endpoint: nil
         )
     }
 
@@ -869,6 +951,7 @@ private final class ScriptedTransport: SessionTransport, @unchecked Sendable {
 private final class RecordingSink: SessionEventSink, @unchecked Sendable {
     private let lock = NSLock()
     private var states: [(deviceID: String, state: DeviceConnectionState)] = []
+    private var removed: [String] = []
 
     func connectionStateChanged(deviceID: String, state: DeviceConnectionState) async {
         lock.lock()
@@ -880,6 +963,18 @@ private final class RecordingSink: SessionEventSink, @unchecked Sendable {
     func eventCommitted(_ outcome: IngestOutcome) async {}
     func backlogCompleted(_ summary: BacklogSummary) async {}
     func notificationRemoved(deviceID: String, key: String) async {}
+
+    func deviceRemoved(deviceID: String) {
+        lock.lock()
+        removed.append(deviceID)
+        lock.unlock()
+    }
+
+    var removedDevices: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return removed
+    }
 
     func hasState(_ state: DeviceConnectionState, for deviceID: String) -> Bool {
         lock.lock()

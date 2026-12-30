@@ -109,13 +109,13 @@ final class EkoStoreTests: XCTestCase {
             generation: generation,
             entries: entries,
             stateSequence: 5
-        ), ["a", "b"])
+        ).fetchKeys, ["a", "b"])
         XCTAssertEqual(try fixture.store.reconcileActiveSnapshot(
             deviceID: fixture.hello.deviceID,
             generation: generation,
             entries: entries,
             stateSequence: 5
-        ), ["a", "b"])
+        ).fetchKeys, ["a", "b"])
 
         try fixture.store.applyFetchEvent(
             deviceID: fixture.hello.deviceID,
@@ -724,7 +724,7 @@ final class EkoStoreTests: XCTestCase {
             generation: generation,
             entries: entries,
             stateSequence: 1
-        )
+        ).fetchKeys
         XCTAssertEqual(fetchKeys.count, total)
         XCTAssertEqual(try fixture.store.notifications().count, 0)
     }
